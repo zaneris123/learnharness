@@ -7,6 +7,12 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 const nextConfig: NextConfig = {
 	// Public build metadata only; no new runtime Electron version API.
 	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
+	// Dev-only: hosts (besides localhost) allowed to load dev resources such
+	// as /_next/hmr — the loopback IP plus any machine-specific hostnames/IPs
+	// (e.g. a Tailscale address) from LH_DEV_ORIGINS, comma-separated, set in
+	// the git-ignored .env.development.local. Next loads
+	// env files before evaluating this config.
+	allowedDevOrigins: ["127.0.0.1", ...(process.env.LH_DEV_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean)],
 	// Leave multipart headroom above the 25 MiB file allowance. This is a
 	// proxy buffer, not a rejection gate: the import route also bounds reads,
 	// validates actual file bytes and handles incomplete multipart bodies.

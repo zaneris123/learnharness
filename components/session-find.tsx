@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useLazyParts } from "@/components/lazy-part";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { kbdEventForAction, stepSessionMatch } from "@/src/core";
 import {
@@ -62,6 +63,11 @@ export function SessionFind({ scopeRef, scrollContextRef }: {
 }) {
 	const controller = useOptionalInteractionLayers();
 	const [open, setOpen] = useState(false);
+	// Opening the bar renders every lazy transcript part (owner, 2026-11-26)
+	// so results cover the whole session; the MutationObserver below
+	// refreshes the matches as those parts mount.
+	const { revealAll } = useLazyParts();
+	useEffect(() => { if (open) revealAll(); }, [open, revealAll]);
 	const [query, setQuery] = useState("");
 	const [result, setResult] = useState({ index: -1, count: 0 });
 	useEffect(injectFindStyles, []);

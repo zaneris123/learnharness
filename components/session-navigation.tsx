@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { useStickToBottomContext, type StickToBottomContext } from "use-stick-to-bottom";
+import { useLazyParts } from "@/components/lazy-part";
 import { messageAnchorId, messageIdFromHash } from "@/src/core";
 
 export type SessionScrollContext = Pick<StickToBottomContext, "scrollRef" | "stopScroll">;
@@ -42,6 +44,10 @@ export function SessionMessageNavigation() {
 	// logging shifting the timing).
 	const contextRef = useRef(context);
 	contextRef.current = context;
+	// Read through a ref for the same identity-stability reason as above.
+	const lazyParts = useLazyParts();
+	const lazyPartsRef = useRef(lazyParts);
+	lazyPartsRef.current = lazyParts;
 	const lastJump = useRef<{ hash: string; target: HTMLElement } | null>(null);
 	const flash = useRef<{ target: HTMLElement; timer: number } | null>(null);
 	const clearFlash = useCallback(() => {
@@ -58,6 +64,9 @@ export function SessionMessageNavigation() {
 		const hash = window.location.hash;
 		const messageId = messageIdFromHash(hash);
 		const main = scrollRef.current;
+		// Lazy transcript parts: render them all first so the anchor exists
+		// and everything above it has its true height before the jump.
+		if (messageId && main && !lazyPartsRef.current.allRevealed) flushSync(() => lazyPartsRef.current.revealAll());
 		const target = messageId ? document.getElementById(messageAnchorId(messageId)) : null;
 		if (!main || !target || !main.contains(target)) return false;
 		if (lastJump.current?.hash === hash && lastJump.current.target === target) return true;

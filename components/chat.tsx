@@ -2,6 +2,8 @@
 
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { flushSync } from "react-dom";
+import { LazyPart, LazyPartsProvider, PART_ESTIMATE, estimateTextHeight, eagerPartKeys, partKey, useLazyPartsState } from "@/components/lazy-part";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
@@ -354,6 +356,9 @@ export function Chat({
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
+	// Lazy transcript parts (owner, 2026-11-26): only the newest parts render
+	// up front; the rest render as they near the viewport (lazy-part.tsx).
+	const eagerParts = useMemo(() => eagerPartKeys(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
@@ -975,6 +980,9 @@ export function Chat({
 	// composer, then its comment popover. The transcript's scroll element
 	// arrives late (StickToBottom attaches it), so it is reported up.
 	const [transcriptElement, setTranscriptElement] = useState<HTMLElement | null>(null);
+	const lazyParts = useLazyPartsState(transcriptElement);
+	const lazyPartsRef = useRef(lazyParts);
+	lazyPartsRef.current = lazyParts;
 	const [citationEdit, setCitationEdit] = useState<CitationEditTarget | null>(null);
 	const lastCiteInputRef = useRef<HTMLElement | null>(null);
 	const citeInput = useCallback(() => {
@@ -1068,6 +1076,9 @@ export function Chat({
 	const citationActions = useMemo<CitationActions>(() => ({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
 		openSource: (citation) => {
+			// Render every lazy part first so the source passage exists and
+			// sits at its true height before the jump.
+			if (citation.chatId === chatId && !lazyPartsRef.current.allRevealed) flushSync(() => lazyPartsRef.current.revealAll());
 			const context = scrollContextRef.current;
 			revealCitationSource({
 				transcript: transcriptElementRef.current,
@@ -1625,6 +1636,7 @@ export function Chat({
 		>
 		<JobsContext.Provider value={jobs}>
 		<CitationActionsContext.Provider value={citationActions}>
+		<LazyPartsProvider value={lazyParts}>
 		{/* The session surface: the transcript column (header + scroller) and
 		    the plan-tree panel as full-height SIBLINGS — the panel spans top to
 		    bottom exactly like the left sidebar, and the header (name + phase
@@ -1892,6 +1904,7 @@ export function Chat({
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
+												const eager = eagerParts.has(partKey(mi, pi));
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 												const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
@@ -1927,17 +1940,19 @@ export function Chat({
 														const sourceId = textPartMessageId(part.id);
 														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 														return (
-															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+															<LazyPart key={part.id || pi} box eager={eager} estimate={estimateTextHeight(part.text ?? "")} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
 																<MessageResponse>{part.text}</MessageResponse>
-															</div>
+															</LazyPart>
 														);
 													}
 													case "reasoning":
 														return (
-															<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
-																<ReasoningTrigger />
-																<ReasoningContent>{part.text ?? ""}</ReasoningContent>
-															</Reasoning>
+															<LazyPart key={pi} eager={eager} estimate={PART_ESTIMATE.reasoning}>
+																<Reasoning isStreaming={status === "streaming" && isLastPart} className="mb-2">
+																	<ReasoningTrigger />
+																	<ReasoningContent>{part.text ?? ""}</ReasoningContent>
+																</Reasoning>
+															</LazyPart>
 														);
 													case "step-start":
 														return <Fragment key={`step-${pi}`}>
@@ -1948,11 +1963,12 @@ export function Chat({
 														// The plan in the chat (wave 4): a frozen snapshot
 														// block — rendered as carried, never re-derived.
 														return (
-															<PlanBlock
-																key={pi}
-																data={part.data as PlanBlockData}
-																onOpen={() => setPlanOpen(true)}
-															/>
+															<LazyPart key={pi} eager={eager} estimate={PART_ESTIMATE.planBlock}>
+																<PlanBlock
+																	data={part.data as PlanBlockData}
+																	onOpen={() => setPlanOpen(true)}
+																/>
+															</LazyPart>
 														);
 													case "tool-quiz":
 													case "tool-probe":
@@ -1970,7 +1986,9 @@ export function Chat({
 														// transcript; answered ones render as graded records.
 														if (part.state === "output-available") {
 															return (
-																<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} />
+																<LazyPart key={pi} eager={eager} estimate={PART_ESTIMATE.answeredCard}>
+																	<AnsweredCard answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} />
+																</LazyPart>
 															);
 														}
 														return null;
@@ -1978,7 +1996,11 @@ export function Chat({
 													default: {
 														// Built-in presentation stays authoritative; plugin renderers
 														// extend only the generic native-tool fallback slot.
-														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
+														if (part.type.startsWith("tool-")) return (
+															<LazyPart key={pi} eager={eager} estimate={PART_ESTIMATE.tool}>
+																<ToolPartRenderer part={part} />
+															</LazyPart>
+														);
 														return null;
 													}
 												}
@@ -2238,6 +2260,7 @@ export function Chat({
 				</div>
 			</div>
 		</div>
+		</LazyPartsProvider>
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>
